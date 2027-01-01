@@ -1,25 +1,39 @@
 # CampusRide database
 
-## Scope and source files
+## File guide
 
-This folder contains the CampusRide database schema, read-only schema
-verification, and database-only import documentation and tooling.
+- `FINAL_HANDOFF.md` summarizes the database handoff, completed work, and
+  remaining verification and import blockers.
+- `README.md` documents the schema, installation and test procedures, backend
+  database contract, and CSV mapping and validation rules.
+- `schema.sql` creates the 15-table MySQL schema, including its keys,
+  constraints, and indexes.
+- `migration_add_notification_feed_index.sql` adds the student notification
+  feed index to an existing database when the read-only verifier reports it
+  missing. It is a one-time migration.
+- `test_crud.sql` contains fictional CRUD and integrity-constraint smoke tests
+  in a transaction that is rolled back.
+- `verify_schema_readonly.sql` contains SELECT-only checks of MySQL version,
+  schema and table metadata, columns, keys, indexes, CHECK constraints, and
+  character sets/collations.
+- `verify_import_readiness.sql` contains five SELECT-only checks comparing
+  source route, stop, driver, route-stop, and schedule values with database
+  records.
+- `verify_routes.sql` checks exact route-code matches for source routes.
+- `verify_stops.sql` reports exact stop-name matches as candidates; a name
+  match alone does not confirm physical identity.
+- `verify_drivers.sql` reports exact driver-name matches as candidates;
+  authoritative details are needed to confirm identity.
+- `verify_route_stops.sql` compares source route/stop labels and sequence
+  with database route-stop relationships and order.
+- `verify_schedules.sql` compares source schedule times with existing
+  route-stop schedules.
+- `verify_eta_dry_run.py` validates route and ETA CSV structure and values
+  offline, including route sequence continuity, ETA target-order conversion,
+  and target-label matching. It does not connect to the database.
 
-- `schema.sql` documents the target database structure.
-- `verify_schema_readonly.sql` reports the MySQL server version and live
-  metadata for tables, columns, constraints, indexes, and CHECK constraints.
-  It also reports whether the notification-feed index is present. Other
-  metadata result sets are informational and do not assert that the full
-  reported schema matches this design.
-- `verify_import_readiness.sql` contains five read-only source-to-database
-  mapping checks. `verify_routes.sql`, `verify_stops.sql`,
-  `verify_drivers.sql`, `verify_route_stops.sql`, and `verify_schedules.sql`
-  are standalone one-query copies for running those checks individually.
-- All verification SQL files are SELECT-only. They do not import CSV data or
-  modify the database. No importer is included in this folder.
-- `test_crud.sql` is a transactional CRUD and constraint smoke test. It uses
-  fictional fixture values, rolls back fixture DML, and must only be run on a
-  fresh disposable MySQL instance.
+The verification SQL files are SELECT-only; they do not import CSV data or
+modify the database. No importer is included in this folder.
 
 ## Installation, configuration, and tests
 
