@@ -8,7 +8,9 @@ verification, and database-only import documentation and tooling.
 - `schema.sql` documents the target database structure.
 - `verify_schema_readonly.sql` reports the MySQL server version and live
   metadata for tables, columns, constraints, indexes, and CHECK constraints.
-  It does not assert that the reported schema matches this design.
+  It also reports whether the notification-feed index is present. Other
+  metadata result sets are informational and do not assert that the full
+  reported schema matches this design.
 - `verify_import_readiness.sql` contains five read-only source-to-database
   mapping checks. `verify_routes.sql`, `verify_stops.sql`,
   `verify_drivers.sql`, `verify_route_stops.sql`, and `verify_schedules.sql`
@@ -37,6 +39,14 @@ verification, and database-only import documentation and tooling.
   parent-before-child order. Apply it only to a new, empty database on the
   intended local/development MySQL instance. `CREATE TABLE IF NOT EXISTS`
   does not migrate or reconcile existing definitions.
+- For an existing installation, first run `verify_schema_readonly.sql`.
+  Confirm `notifications` is `PRESENT`; if the student-feed index check
+  reports `MISSING`, review and apply
+  [`migration_add_notification_feed_index.sql`](./migration_add_notification_feed_index.sql)
+  once in the intended environment. The script is not rerunnable. It adds an
+  index only and does not change rows; as with other MySQL DDL, it may take
+  metadata locks and auto-commits. Do not run it when the equivalent index is
+  already present.
 
 For SQLTools, create/select a connection to the intended **local disposable**
 MySQL server, with database `campusride_db`, host `127.0.0.1`, port `3306`,
@@ -178,7 +188,7 @@ default. `AUTO_INCREMENT` columns are primary keys unless otherwise noted.
 | `bus_assignments` | `assignment_id INT AUTO_INCREMENT`; `bus_id INT NOT NULL`; `driver_id INT NOT NULL`; `route_id INT NOT NULL`; `assignment_date DATE NOT NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'` | PK `assignment_id`; FKs to `buses`, `drivers`, `routes` | No declared unique key. InnoDB supplies indexes needed by the foreign keys where absent. |
 | `trips` | `trip_id INT AUTO_INCREMENT`; `assignment_id INT NOT NULL`; `start_time DATETIME NULL`; `end_time DATETIME NULL`; `trip_status VARCHAR(30) NULL DEFAULT 'Scheduled'` | PK `trip_id`; FK to `bus_assignments(assignment_id)` | No declared unique key; FK-supporting index |
 | `live_tracking` | `tracking_id BIGINT AUTO_INCREMENT`; `trip_id INT NOT NULL`; `latitude DECIMAL(10,7) NOT NULL`; `longitude DECIMAL(10,7) NOT NULL`; `speed DECIMAL(6,2) NULL`; `recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `tracking_id`; FK to `trips(trip_id)` | `idx_tracking_trip_time (trip_id, recorded_at)` |
-| `notifications` | `notification_id INT AUTO_INCREMENT`; `student_id INT NULL`; `admin_id INT NULL`; `title VARCHAR(150) NOT NULL`; `message TEXT NOT NULL`; `notification_type VARCHAR(50) NULL`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`; `read_at DATETIME NULL` | PK `notification_id`; optional FKs to `students(student_id)` and `admins(admin_id)` | No declared unique key; FK-supporting indexes |
+| `notifications` | `notification_id INT AUTO_INCREMENT`; `student_id INT NULL`; `admin_id INT NULL`; `title VARCHAR(150) NOT NULL`; `message TEXT NOT NULL`; `notification_type VARCHAR(50) NULL`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`; `read_at DATETIME NULL` | PK `notification_id`; optional FKs to `students(student_id)` and `admins(admin_id)` | `idx_notifications_student_feed (student_id, created_at, notification_id)`; FK-supporting indexes |
 
 All FK column and referenced column types in the schema match, including
 integer signedness and composite-key order. Referenced columns are primary or
@@ -280,12 +290,24 @@ Exact vocabularies and tighter numeric bounds are not defined here.
 - `eta_training_observations`: unique key `(batch_id, source_row_number)`;
   approved index `(route_id, shift, day_of_week)`; explicitly named supporting
   index `(route_id, target_stop_order_canonical)` for its composite FK.
+- `notifications`: `idx_notifications_student_feed
+  (student_id, created_at, notification_id)` supports the documented
+  student-specific notification history query, including its newest-first
+  ordering and stable ID tie-breaker. The leading `student_id` also supports
+  that foreign key.
 
 The ETA unique key also supports the `batch_id` FK, and the approved
 route/shift/day index supports the single-column `route_id` FK. The
 route/stop-order composite FK needs its own supporting index. Parent references
 are supported by `route_stops` primary key `(route_id, stop_id)` and unique key
 `(route_id, stop_order)`.
+
+`schema.sql` creates the notification feed index on fresh installs. Existing
+installations need the separately reviewed, additive
+`migration_add_notification_feed_index.sql` only if the read-only verifier
+finds no index with those leading columns; `CREATE TABLE IF NOT EXISTS` does
+not add it to an existing table. No other index was added because the
+documented query patterns do not establish a further access-path requirement.
 
 ### Route-stop order constraint status
 
