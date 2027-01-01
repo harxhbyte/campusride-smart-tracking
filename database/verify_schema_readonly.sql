@@ -120,6 +120,27 @@ WHERE s.table_schema = 'campusride_db'
   )
 ORDER BY s.table_name, s.index_name, s.seq_in_index;
 
+-- 4a. Required leading index columns for the documented student feed query
+SELECT 'notifications(student_id, created_at, notification_id)' AS expected_index,
+       CASE
+           WHEN EXISTS (
+               SELECT 1
+               FROM information_schema.statistics AS s
+               WHERE s.table_schema = 'campusride_db'
+                 AND s.table_name = 'notifications'
+                 AND s.non_unique = 1
+               GROUP BY s.index_name
+               HAVING COUNT(*) >= 3
+                  AND MAX(CASE WHEN s.seq_in_index = 1 THEN s.column_name END)
+                      = 'student_id'
+                  AND MAX(CASE WHEN s.seq_in_index = 2 THEN s.column_name END)
+                      = 'created_at'
+                  AND MAX(CASE WHEN s.seq_in_index = 3 THEN s.column_name END)
+                      = 'notification_id'
+           ) THEN 'PRESENT'
+           ELSE 'MISSING'
+       END AS index_status;
+
 -- 5. Check constraints
 SELECT tc.table_name,
        cc.constraint_name,

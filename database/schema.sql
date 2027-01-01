@@ -131,6 +131,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     notification_type VARCHAR(50),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     read_at DATETIME,
+    INDEX idx_notifications_student_feed
+        (student_id, created_at, notification_id),
     FOREIGN KEY (student_id) REFERENCES students(student_id),
     FOREIGN KEY (admin_id) REFERENCES admins(admin_id)
 ) ENGINE=InnoDB;

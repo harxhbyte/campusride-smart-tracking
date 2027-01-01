@@ -61,10 +61,11 @@ server version and existing live data/constraints remain **NOT VERIFIED**.
   has not defined a logical ETA key, so logical duplicates remain **NOT
   VERIFIED**.
 - Read-only verification files are prepared:
-  - [`verify_schema_readonly.sql`](./verify_schema_readonly.sql): eight
+  - [`verify_schema_readonly.sql`](./verify_schema_readonly.sql): nine
     read-only SELECT result sets covering MySQL version, schema
     presence/defaults, tables/engines, columns, keys/foreign keys, indexes,
-    CHECK constraints, and character sets and collations.
+    the required notification-feed index, CHECK constraints, and character
+    sets and collations.
   - [`verify_import_readiness.sql`](./verify_import_readiness.sql): five
     result sets for routes, stops, drivers, route stops, and schedules.
   - [`verify_routes.sql`](./verify_routes.sql),
@@ -78,6 +79,12 @@ server version and existing live data/constraints remain **NOT VERIFIED**.
   tracking timestamps are explicitly non-null; and parent-before-child
   creation order is documented. This is a source review, not proof that the
   live database matches.
+- The target schema includes
+  `idx_notifications_student_feed (student_id, created_at, notification_id)`
+  for the documented student notification-history query. An additive
+  one-time migration is provided for existing installations where the
+  read-only verifier confirms that no equivalent leading-column index exists.
+  Neither the migration nor any live DDL has been executed.
 - A fresh schema install now explicitly requests `utf8mb4`. The server's
   default collation is intentionally not hard-coded; review the deployed
   collation and existing schema defaults with the read-only verifier.
@@ -117,9 +124,9 @@ the available evidence.
 ## Database package verification status
 
 - **DONE (static design review):** 15 target tables, key relationships,
-  compatible FK types, declared uniqueness/indexes, engine choices, charset
-  behavior, and MySQL CHECK-constraint requirement have been reviewed in the
-  SQL source and documented.
+  compatible FK types, declared uniqueness/indexes (including the notification
+  feed index), engine choices, charset behavior, and MySQL CHECK-constraint
+  requirement have been reviewed in the SQL source and documented.
 - **DONE (package prepared):** fresh-install command, privilege guidance,
   placeholder connection settings, SQLTools instructions, backend query
   examples, tracking/ETA boundaries, and an isolated transactional CRUD test
