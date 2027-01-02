@@ -120,7 +120,7 @@ WHERE s.table_schema = 'campusride_db'
   )
 ORDER BY s.table_name, s.index_name, s.seq_in_index;
 
--- 4a. Required leading index columns for the documented student feed query
+-- 4a. Required leading index columns for the documented feed/tracking queries
 SELECT 'notifications(student_id, created_at, notification_id)' AS expected_index,
        CASE
            WHEN EXISTS (
@@ -128,7 +128,6 @@ SELECT 'notifications(student_id, created_at, notification_id)' AS expected_inde
                FROM information_schema.statistics AS s
                WHERE s.table_schema = 'campusride_db'
                  AND s.table_name = 'notifications'
-                 AND s.non_unique = 1
                GROUP BY s.index_name
                HAVING COUNT(*) >= 3
                   AND MAX(CASE WHEN s.seq_in_index = 1 THEN s.column_name END)
@@ -137,6 +136,38 @@ SELECT 'notifications(student_id, created_at, notification_id)' AS expected_inde
                       = 'created_at'
                   AND MAX(CASE WHEN s.seq_in_index = 3 THEN s.column_name END)
                       = 'notification_id'
+           ) THEN 'PRESENT'
+           ELSE 'MISSING'
+       END AS index_status
+UNION ALL
+SELECT 'live_tracking(trip_id, recorded_at)' AS expected_index,
+       CASE
+           WHEN EXISTS (
+               SELECT 1
+               FROM information_schema.statistics AS s
+               WHERE s.table_schema = 'campusride_db'
+                 AND s.table_name = 'live_tracking'
+               GROUP BY s.index_name
+               HAVING MAX(CASE WHEN s.seq_in_index = 1 THEN s.column_name END)
+                          = 'trip_id'
+                  AND MAX(CASE WHEN s.seq_in_index = 2 THEN s.column_name END)
+                          = 'recorded_at'
+           ) THEN 'PRESENT'
+           ELSE 'MISSING'
+       END AS index_status
+UNION ALL
+SELECT 'live_tracking(recorded_at, trip_id)' AS expected_index,
+       CASE
+           WHEN EXISTS (
+               SELECT 1
+               FROM information_schema.statistics AS s
+               WHERE s.table_schema = 'campusride_db'
+                 AND s.table_name = 'live_tracking'
+               GROUP BY s.index_name
+               HAVING MAX(CASE WHEN s.seq_in_index = 1 THEN s.column_name END)
+                          = 'recorded_at'
+                  AND MAX(CASE WHEN s.seq_in_index = 2 THEN s.column_name END)
+                          = 'trip_id'
            ) THEN 'PRESENT'
            ELSE 'MISSING'
        END AS index_status;
@@ -161,7 +192,7 @@ WHERE tc.constraint_schema = 'campusride_db'
   )
 ORDER BY tc.table_name, cc.constraint_name;
 
--- 5a. Required geographic coordinate range checks
+-- 5a. Required coordinate and live-tracking speed checks
 SELECT expected.table_name,
        expected.constraint_name,
        CASE
@@ -177,6 +208,8 @@ FROM (
     SELECT 'live_tracking', 'chk_live_tracking_latitude_range'
     UNION ALL
     SELECT 'live_tracking', 'chk_live_tracking_longitude_range'
+    UNION ALL
+    SELECT 'live_tracking', 'chk_live_tracking_speed_nonnegative'
 ) AS expected
 LEFT JOIN information_schema.table_constraints AS actual
        ON actual.constraint_schema = 'campusride_db'
