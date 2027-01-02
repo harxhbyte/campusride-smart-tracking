@@ -61,11 +61,11 @@ server version and existing live data/constraints remain **NOT VERIFIED**.
   has not defined a logical ETA key, so logical duplicates remain **NOT
   VERIFIED**.
 - Read-only verification files are prepared:
-  - [`verify_schema_readonly.sql`](./verify_schema_readonly.sql): nine
+  - [`verify_schema_readonly.sql`](./verify_schema_readonly.sql): ten
     read-only SELECT result sets covering MySQL version, schema
     presence/defaults, tables/engines, columns, keys/foreign keys, indexes,
-    the required notification-feed index, CHECK constraints, and character
-    sets and collations.
+    the required notification-feed index, CHECK constraints (including
+    coordinate-check status), and character sets and collations.
   - [`verify_import_readiness.sql`](./verify_import_readiness.sql): five
     result sets for routes, stops, drivers, route stops, and schedules.
   - [`verify_routes.sql`](./verify_routes.sql),
@@ -85,6 +85,11 @@ server version and existing live data/constraints remain **NOT VERIFIED**.
   one-time migration is provided for existing installations where the
   read-only verifier confirms that no equivalent leading-column index exists.
   Neither the migration nor any live DDL has been executed.
+- The target schema now constrains nullable stop coordinates and required
+  live-tracking coordinates to valid latitude (`-90..90`) and longitude
+  (`-180..180`) ranges. An additive migration is provided for existing
+  installations. Preflight and live constraint verification remain necessary;
+  no migration or live DDL has been executed.
 - A fresh schema install now explicitly requests `utf8mb4`. The server's
   default collation is intentionally not hard-coded; review the deployed
   collation and existing schema defaults with the read-only verifier.
@@ -125,8 +130,9 @@ the available evidence.
 
 - **DONE (static design review):** 15 target tables, key relationships,
   compatible FK types, declared uniqueness/indexes (including the notification
-  feed index), engine choices, charset behavior, and MySQL CHECK-constraint
-  requirement have been reviewed in the SQL source and documented.
+  feed index), geographic coordinate checks, engine choices, charset behavior,
+  and MySQL CHECK-constraint requirement have been reviewed in the SQL source
+  and documented.
 - **DONE (package prepared):** fresh-install command, privilege guidance,
   placeholder connection settings, SQLTools instructions, backend query
   examples, tracking/ETA boundaries, and an isolated transactional CRUD test

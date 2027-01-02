@@ -161,6 +161,30 @@ WHERE tc.constraint_schema = 'campusride_db'
   )
 ORDER BY tc.table_name, cc.constraint_name;
 
+-- 5a. Required geographic coordinate range checks
+SELECT expected.table_name,
+       expected.constraint_name,
+       CASE
+           WHEN actual.constraint_name IS NULL THEN 'MISSING'
+           WHEN actual.enforced = 'YES' THEN 'PRESENT_AND_ENFORCED'
+           ELSE 'PRESENT_BUT_NOT_ENFORCED'
+       END AS constraint_status
+FROM (
+    SELECT 'stops' AS table_name, 'chk_stops_latitude_range' AS constraint_name
+    UNION ALL
+    SELECT 'stops', 'chk_stops_longitude_range'
+    UNION ALL
+    SELECT 'live_tracking', 'chk_live_tracking_latitude_range'
+    UNION ALL
+    SELECT 'live_tracking', 'chk_live_tracking_longitude_range'
+) AS expected
+LEFT JOIN information_schema.table_constraints AS actual
+       ON actual.constraint_schema = 'campusride_db'
+      AND actual.table_name = expected.table_name
+      AND actual.constraint_name = expected.constraint_name
+      AND actual.constraint_type = 'CHECK'
+ORDER BY expected.table_name, expected.constraint_name;
+
 -- 6. Table and text-column character sets/collations, plus schema defaults
 SELECT expected.table_name,
        t.table_collation,

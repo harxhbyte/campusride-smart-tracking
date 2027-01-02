@@ -67,7 +67,11 @@ CREATE TABLE IF NOT EXISTS stops (
     address VARCHAR(255),
     latitude DECIMAL(10,7),
     longitude DECIMAL(10,7),
-    status VARCHAR(30) DEFAULT 'Active'
+    status VARCHAR(30) DEFAULT 'Active',
+    CONSTRAINT chk_stops_latitude_range
+        CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
+    CONSTRAINT chk_stops_longitude_range
+        CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180)
 ) ENGINE=InnoDB;
 
 -- 7. ROUTE STOPS TABLE
@@ -117,6 +121,10 @@ CREATE TABLE IF NOT EXISTS live_tracking (
     longitude DECIMAL(10,7) NOT NULL,
     speed DECIMAL(6,2),
     recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_live_tracking_latitude_range
+        CHECK (latitude BETWEEN -90 AND 90),
+    CONSTRAINT chk_live_tracking_longitude_range
+        CHECK (longitude BETWEEN -180 AND 180),
     FOREIGN KEY (trip_id) REFERENCES trips(trip_id),
     INDEX idx_tracking_trip_time (trip_id, recorded_at)
 ) ENGINE=InnoDB;
