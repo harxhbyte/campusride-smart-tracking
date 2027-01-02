@@ -96,6 +96,7 @@ SET @test_trip_id = LAST_INSERT_ID();
 
 INSERT INTO live_tracking (trip_id, latitude, longitude, speed)
 VALUES (@test_trip_id, 0, 0, 0);
+SET @test_tracking_id = LAST_INSERT_ID();
 
 INSERT INTO notifications (student_id, admin_id, title, message)
 VALUES (
@@ -174,6 +175,22 @@ CALL _campusride_expect_integrity_error(
 CALL _campusride_expect_integrity_error(
     'required value cannot be NULL',
     'INSERT INTO admins (full_name, email, password_hash) VALUES (NULL, ''dbtest.null@invalid.example'', ''TEST_ONLY'')'
+);
+CALL _campusride_expect_integrity_error(
+    'stop latitude outside geographic range',
+    'UPDATE stops SET latitude = 91 WHERE stop_id = @test_stop_id'
+);
+CALL _campusride_expect_integrity_error(
+    'stop longitude outside geographic range',
+    'UPDATE stops SET longitude = -181 WHERE stop_id = @test_stop_id'
+);
+CALL _campusride_expect_integrity_error(
+    'tracking latitude outside geographic range',
+    'UPDATE live_tracking SET latitude = -91 WHERE tracking_id = @test_tracking_id'
+);
+CALL _campusride_expect_integrity_error(
+    'tracking longitude outside geographic range',
+    'UPDATE live_tracking SET longitude = 181 WHERE tracking_id = @test_tracking_id'
 );
 CALL _campusride_expect_integrity_error(
     'positive route-stop order CHECK',

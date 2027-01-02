@@ -11,11 +11,13 @@
 - `migration_add_notification_feed_index.sql` adds the student notification
   feed index to an existing database when the read-only verifier reports it
   missing. It is a one-time migration.
+- `migration_add_coordinate_range_checks.sql` adds geographic coordinate
+  range checks to existing `stops` and `live_tracking` tables after preflight.
 - `test_crud.sql` contains fictional CRUD and integrity-constraint smoke tests
   in a transaction that is rolled back.
 - `verify_schema_readonly.sql` contains SELECT-only checks of MySQL version,
   schema and table metadata, columns, keys, indexes, CHECK constraints, and
-  character sets/collations.
+  character sets/collations, including the required coordinate checks.
 - `verify_import_readiness.sql` contains five SELECT-only checks comparing
   source route, stop, driver, route-stop, and schedule values with database
   records.
@@ -61,6 +63,45 @@ modify the database. No importer is included in this folder.
   index only and does not change rows; as with other MySQL DDL, it may take
   metadata locks and auto-commits. Do not run it when the equivalent index is
   already present.
+- The schema constrains stop and live-tracking coordinates to latitude
+  `-90..90` and longitude `-180..180`. Stop coordinates remain independently
+  nullable; live-tracking coordinates are required. For an existing
+  installation, confirm all four coordinate checks are
+  `PRESENT_AND_ENFORCED` in `verify_schema_readonly.sql`. If all are missing,
+  first run the preflight queries below and require both counts to be zero,
+  then review and apply
+  [`migration_add_coordinate_range_checks.sql`](./migration_add_coordinate_range_checks.sql)
+  once. If only some checks are missing, do not run the whole migration;
+  review and apply only the missing constraints. Out-of-range legacy values
+  must be corrected through an approved data process, not deleted or
+  normalized by this migration.
+
+  ```sql
+  SELECT COUNT(*) AS invalid_stop_coordinate_rows
+  FROM stops
+  WHERE (latitude IS NOT NULL AND latitude NOT BETWEEN -90 AND 90)
+     OR (longitude IS NOT NULL AND longitude NOT BETWEEN -180 AND 180);
+
+  SELECT COUNT(*) AS invalid_tracking_coordinate_rows
+  FROM live_tracking
+  WHERE latitude NOT BETWEEN -90 AND 90
+     OR longitude NOT BETWEEN -180 AND 180;
+  ```
+
+  The migration changes no row data, but its DDL auto-commits and may take
+  metadata locks. To roll back, drop the named checks:
+
+  ```sql
+  ALTER TABLE stops
+      DROP CHECK chk_stops_latitude_range,
+      DROP CHECK chk_stops_longitude_range;
+
+  ALTER TABLE live_tracking
+      DROP CHECK chk_live_tracking_latitude_range,
+      DROP CHECK chk_live_tracking_longitude_range;
+  ```
+
+  Dropping them removes validation; it does not restore or change row data.
 
 For SQLTools, create/select a connection to the intended **local disposable**
 MySQL server, with database `campusride_db`, host `127.0.0.1`, port `3306`,
@@ -118,11 +159,12 @@ instance** (never the live/shared database). The test account needs ordinary CRU
 approved as a fresh disposable test database.
 
 Expected output includes `PASS` for duplicate primary/unique values,
-`NOT NULL`, route-stop and ETA `CHECK` values, schedule/ETA uniqueness,
-invalid/deleted foreign-key parents, updated/deleted-row results, and zero
-demo rows after rollback. A MySQL error, missing PASS result, or nonzero fixture
-count is a failed test; retain the output and resolve it before handoff. Closing the connection before commit
-also rolls back the fixture transaction. A failed run may leave the temporary
+`NOT NULL`, coordinate, route-stop and ETA `CHECK` values, schedule/ETA
+uniqueness, invalid/deleted foreign-key parents, updated/deleted-row results,
+and zero demo rows after rollback. A MySQL error, missing PASS result, or
+nonzero fixture count is a failed test; retain the output and resolve it before
+handoff. Closing the connection before commit also rolls back the fixture
+transaction. A failed run may leave the temporary
 test procedure behind; rerunning the script removes that test-only routine
 first. Do not grant the test account access to shared or production systems.
 
@@ -133,7 +175,7 @@ and multi-statement scripts. If SQLTools cannot execute the procedure safely,
 mark CRUD execution **PENDING**; do not substitute another database tool.
 To verify a deployed schema read-only, use a separately selected connection,
 open `database/verify_schema_readonly.sql`, and run the whole file; inspect
-all eight result sets. The import-readiness SQL files are also read-only but
+all ten result sets. The import-readiness SQL files are also read-only but
 can reveal database mapping data, so run them only with authorization.
 
 No persistent seed script is included: the transactional test fixtures are
@@ -197,11 +239,11 @@ default. `AUTO_INCREMENT` columns are primary keys unless otherwise noted.
 | `drivers` | `driver_id INT AUTO_INCREMENT`; `full_name VARCHAR(100) NOT NULL`; `phone VARCHAR(15) NOT NULL`; `license_number VARCHAR(50) NOT NULL`; `status VARCHAR(20) NULL DEFAULT 'Active'`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `driver_id` | UNIQUE `license_number` |
 | `buses` | `bus_id INT AUTO_INCREMENT`; `bus_number VARCHAR(30) NOT NULL`; `registration_number VARCHAR(30) NOT NULL`; `capacity INT NOT NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `bus_id` | UNIQUE `bus_number`; UNIQUE `registration_number` |
 | `routes` | `route_id INT AUTO_INCREMENT`; `route_name VARCHAR(100) NOT NULL`; `route_code VARCHAR(30) NOT NULL`; `start_location VARCHAR(150) NULL`; `end_location VARCHAR(150) NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `route_id` | UNIQUE `route_code` |
-| `stops` | `stop_id INT AUTO_INCREMENT`; `stop_name VARCHAR(100) NOT NULL`; `address VARCHAR(255) NULL`; `latitude DECIMAL(10,7) NULL`; `longitude DECIMAL(10,7) NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'` | PK `stop_id` | No declared unique key or secondary index |
+| `stops` | `stop_id INT AUTO_INCREMENT`; `stop_name VARCHAR(100) NOT NULL`; `address VARCHAR(255) NULL`; `latitude DECIMAL(10,7) NULL`; `longitude DECIMAL(10,7) NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'` | PK `stop_id` | CHECK latitude `-90..90` and longitude `-180..180`; no declared unique key or secondary index |
 | `route_stops` | `route_id INT NOT NULL`; `stop_id INT NOT NULL`; `stop_order INT NOT NULL`; `estimated_minutes INT NULL` | Composite PK `(route_id, stop_id)`; FKs to `routes(route_id)` and `stops(stop_id)` | UNIQUE `(route_id, stop_order)`; CHECK `stop_order >= 1` |
 | `bus_assignments` | `assignment_id INT AUTO_INCREMENT`; `bus_id INT NOT NULL`; `driver_id INT NOT NULL`; `route_id INT NOT NULL`; `assignment_date DATE NOT NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'` | PK `assignment_id`; FKs to `buses`, `drivers`, `routes` | No declared unique key. InnoDB supplies indexes needed by the foreign keys where absent. |
 | `trips` | `trip_id INT AUTO_INCREMENT`; `assignment_id INT NOT NULL`; `start_time DATETIME NULL`; `end_time DATETIME NULL`; `trip_status VARCHAR(30) NULL DEFAULT 'Scheduled'` | PK `trip_id`; FK to `bus_assignments(assignment_id)` | No declared unique key; FK-supporting index |
-| `live_tracking` | `tracking_id BIGINT AUTO_INCREMENT`; `trip_id INT NOT NULL`; `latitude DECIMAL(10,7) NOT NULL`; `longitude DECIMAL(10,7) NOT NULL`; `speed DECIMAL(6,2) NULL`; `recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `tracking_id`; FK to `trips(trip_id)` | `idx_tracking_trip_time (trip_id, recorded_at)` |
+| `live_tracking` | `tracking_id BIGINT AUTO_INCREMENT`; `trip_id INT NOT NULL`; `latitude DECIMAL(10,7) NOT NULL`; `longitude DECIMAL(10,7) NOT NULL`; `speed DECIMAL(6,2) NULL`; `recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `tracking_id`; FK to `trips(trip_id)` | CHECK latitude `-90..90` and longitude `-180..180`; `idx_tracking_trip_time (trip_id, recorded_at)` |
 | `notifications` | `notification_id INT AUTO_INCREMENT`; `student_id INT NULL`; `admin_id INT NULL`; `title VARCHAR(150) NOT NULL`; `message TEXT NOT NULL`; `notification_type VARCHAR(50) NULL`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`; `read_at DATETIME NULL` | PK `notification_id`; optional FKs to `students(student_id)` and `admins(admin_id)` | `idx_notifications_student_feed (student_id, created_at, notification_id)`; FK-supporting indexes |
 
 All FK column and referenced column types in the schema match, including
@@ -212,10 +254,10 @@ exists; see `verify_schema_readonly.sql` to inspect the effective indexes on a
 live installation.
 
 The schema intentionally does not define business rules beyond its declared
-keys/checks. For example, stop names need not be unique, and no unique active
-bus/driver assignment rule, coordinate range, trip time ordering, notification
-recipient rule, or logical ETA duplicate key has been provided. Obtain the
-backend/product contract before adding such constraints.
+keys/checks. Stop names need not be unique, and no unique active bus/driver
+assignment rule, trip time ordering, notification recipient rule, or logical
+ETA duplicate key has been provided. Obtain the backend/product contract
+before adding such constraints.
 
 ## Column definitions
 
@@ -459,9 +501,10 @@ DELETE FROM notifications WHERE notification_id = ?;
 `UTC_TIMESTAMP()` is an example of a UTC timestamp policy; the backend should
 standardize connection/session time zones before persisting timestamps.
 `live_tracking` stores trip-linked coordinates, optional speed, and a timestamp
-with an index on `(trip_id, recorded_at)`. Retention, sampling rate,
-partitioning, and coordinate validation are not specified by the current
-contract.
+with an index on `(trip_id, recorded_at)`. The schema rejects latitude outside
+`-90..90` and longitude outside `-180..180`; stops use the same ranges while
+allowing each coordinate independently to be NULL. Retention, sampling rate,
+and partitioning are not specified by the current contract.
 
 The latest-location query returns one row per trip satisfying the supplied
 status values, not necessarily one row per bus. The schema does not enforce a
