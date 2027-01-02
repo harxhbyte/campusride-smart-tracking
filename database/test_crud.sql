@@ -1,7 +1,8 @@
 -- CampusRide transactional CRUD and constraint smoke tests.
 -- Run only against a fresh, disposable MySQL instance with schema.sql applied.
 -- Do not run against production, shared, or data-bearing databases.
--- All fixture DML is rolled back. The temporary test routine is removed.
+-- Fixture DML is rolled back; the test-only stored procedure is removed on
+-- successful completion.
 
 DROP PROCEDURE IF EXISTS _campusride_expect_integrity_error;
 
@@ -97,6 +98,12 @@ SET @test_trip_id = LAST_INSERT_ID();
 INSERT INTO live_tracking (trip_id, latitude, longitude, speed)
 VALUES (@test_trip_id, 0, 0, 0);
 SET @test_tracking_id = LAST_INSERT_ID();
+SET @test_activity_timestamp = CURRENT_TIMESTAMP();
+UPDATE live_tracking
+SET recorded_at = @test_activity_timestamp
+WHERE tracking_id = @test_tracking_id;
+UPDATE live_tracking SET speed = NULL WHERE tracking_id = @test_tracking_id;
+UPDATE live_tracking SET speed = 0 WHERE tracking_id = @test_tracking_id;
 
 INSERT INTO notifications (student_id, admin_id, title, message)
 VALUES (
@@ -105,6 +112,7 @@ VALUES (
     'DBTEST notification',
     'Transactional test fixture only.'
 );
+SET @test_notification_id = LAST_INSERT_ID();
 
 INSERT INTO student_transit_preferences (
     student_id,
@@ -143,6 +151,146 @@ SELECT
     (SELECT COUNT(*) FROM live_tracking WHERE trip_id = @test_trip_id) AS tracking_rows,
     (SELECT COUNT(*) FROM eta_training_observations
       WHERE batch_id = @test_batch_id AND source_row_number = 1) AS eta_rows;
+
+SELECT 'student notification feed returns newest fixture' AS test_case,
+       CASE
+           WHEN (
+               SELECT notification_id
+               FROM notifications
+               WHERE student_id = @test_student_id
+               ORDER BY created_at DESC, notification_id DESC
+               LIMIT 1
+           ) = @test_notification_id THEN 'PASS'
+           ELSE 'FAIL'
+       END AS result;
+
+SELECT 'ordered route-stop lookup returns fixture stop' AS test_case,
+       CASE
+           WHEN (
+               SELECT stop_id
+               FROM route_stops
+               WHERE route_id = @test_route_id
+               ORDER BY stop_order
+               LIMIT 1
+           ) = @test_stop_id THEN 'PASS'
+           ELSE 'FAIL'
+       END AS result;
+
+SELECT tracking_id
+INTO @latest_tracking_id
+FROM live_tracking
+WHERE trip_id = @test_trip_id
+ORDER BY recorded_at DESC, tracking_id DESC
+LIMIT 1;
+SELECT 'tracking history returns newest fixture point' AS test_case,
+       CASE WHEN @latest_tracking_id = @test_tracking_id
+            THEN 'PASS' ELSE 'FAIL' END AS result;
+
+SELECT 'bus tracking summary counts fixture point' AS test_case,
+       CASE
+           WHEN (
+               SELECT COUNT(lt.tracking_id)
+               FROM bus_assignments AS ba
+               JOIN trips AS t ON t.assignment_id = ba.assignment_id
+               JOIN live_tracking AS lt ON lt.trip_id = t.trip_id
+               WHERE ba.bus_id = @test_bus_id
+                 AND lt.recorded_at >= DATE(@test_activity_timestamp)
+                 AND lt.recorded_at < DATE_ADD(
+                     DATE(@test_activity_timestamp), INTERVAL 1 DAY
+                 )
+           ) = 1 THEN 'PASS'
+           ELSE 'FAIL'
+       END AS result;
+
+SELECT 'route stop count includes fixture stop' AS test_case,
+       CASE WHEN (
+           SELECT COUNT(*)
+           FROM route_stops
+           WHERE route_id = @test_route_id
+       ) = 1 THEN 'PASS' ELSE 'FAIL' END AS result;
+
+SELECT 'assignment summary counts active fixture' AS test_case,
+       CASE WHEN (
+           SELECT COUNT(*)
+           FROM bus_assignments
+           WHERE bus_id = @test_bus_id
+             AND status = 'Active'
+       ) = 1 THEN 'PASS' ELSE 'FAIL' END AS result;
+
+SELECT 'daily activity includes fixture point' AS test_case,
+       CASE WHEN EXISTS (
+           SELECT 1
+           FROM (
+               SELECT DATE(recorded_at) AS activity_day,
+                      COUNT(*) AS location_point_count
+               FROM live_tracking
+               WHERE trip_id = @test_trip_id
+               GROUP BY DATE(recorded_at)
+           ) AS daily_activity
+           WHERE daily_activity.activity_day
+                     = DATE(@test_activity_timestamp)
+             AND daily_activity.location_point_count = 1
+       ) THEN 'PASS' ELSE 'FAIL' END AS result;
+
+SELECT 'monthly activity includes fixture point' AS test_case,
+       CASE WHEN EXISTS (
+           SELECT 1
+           FROM (
+               SELECT DATE_FORMAT(recorded_at, '%Y-%m') AS activity_month,
+                      COUNT(*) AS location_point_count
+               FROM live_tracking
+               WHERE trip_id = @test_trip_id
+               GROUP BY DATE_FORMAT(recorded_at, '%Y-%m')
+           ) AS monthly_activity
+           WHERE monthly_activity.activity_month
+                     = DATE_FORMAT(@test_activity_timestamp, '%Y-%m')
+             AND monthly_activity.location_point_count = 1
+       ) THEN 'PASS' ELSE 'FAIL' END AS result;
+
+SELECT 'schedule coverage flags missing evening fixture' AS test_case,
+       CASE WHEN EXISTS (
+           SELECT 1
+           FROM route_stops AS rs
+           JOIN route_stop_schedules AS morning
+             ON morning.route_id = rs.route_id
+            AND morning.stop_id = rs.stop_id
+            AND morning.schedule_kind = 'MorningPickup'
+           WHERE rs.route_id = @test_route_id
+             AND rs.stop_id = @test_stop_id
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM route_stop_schedules AS evening
+                 WHERE evening.route_id = rs.route_id
+                   AND evening.stop_id = rs.stop_id
+                   AND evening.schedule_kind = 'EveningDropoff'
+             )
+       ) THEN 'PASS' ELSE 'FAIL' END AS result;
+
+UPDATE live_tracking
+SET recorded_at = DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)
+WHERE tracking_id = @test_tracking_id;
+SELECT 'stale tracking timestamp is detected' AS test_case,
+       CASE WHEN EXISTS (
+           SELECT 1
+           FROM live_tracking
+           WHERE tracking_id = @test_tracking_id
+             AND recorded_at < TIMESTAMPADD(
+                 SECOND, 0 - 1800, CURRENT_TIMESTAMP()
+             )
+       ) THEN 'PASS' ELSE 'FAIL' END AS result;
+UPDATE live_tracking
+SET recorded_at = DATE_ADD(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)
+WHERE tracking_id = @test_tracking_id;
+SELECT 'future tracking timestamp is detected' AS test_case,
+       CASE WHEN EXISTS (
+           SELECT 1
+           FROM live_tracking
+           WHERE tracking_id = @test_tracking_id
+             AND recorded_at > CURRENT_TIMESTAMP()
+       ) THEN 'PASS' ELSE 'FAIL' END AS result;
+UPDATE live_tracking
+SET recorded_at = CURRENT_TIMESTAMP()
+WHERE tracking_id = @test_tracking_id;
 
 -- UPDATE: verify one changed row and read the updated value.
 UPDATE students
@@ -191,6 +339,10 @@ CALL _campusride_expect_integrity_error(
 CALL _campusride_expect_integrity_error(
     'tracking longitude outside geographic range',
     'UPDATE live_tracking SET longitude = 181 WHERE tracking_id = @test_tracking_id'
+);
+CALL _campusride_expect_integrity_error(
+    'negative live-tracking speed',
+    'UPDATE live_tracking SET speed = -1 WHERE tracking_id = @test_tracking_id'
 );
 CALL _campusride_expect_integrity_error(
     'positive route-stop order CHECK',

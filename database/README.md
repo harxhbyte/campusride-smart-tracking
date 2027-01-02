@@ -13,11 +13,30 @@
   missing. It is a one-time migration.
 - `migration_add_coordinate_range_checks.sql` adds geographic coordinate
   range checks to existing `stops` and `live_tracking` tables after preflight.
+- `migration_add_tracking_speed_check.sql` adds a nonnegative-speed check to
+  existing `live_tracking` tables after preflight.
+- `migration_add_tracking_time_report_index.sql` adds the time-leading
+  tracking index for bounded daily/monthly reports when no equivalent index
+  exists and the workload justifies its write/storage cost.
+- `tracking_queries.sql` contains read-only latest-per-bus and stale/missing
+  GPS queries with driver-bound parameters.
+- `operational_reports.sql` contains read-only bus tracking, route-stop,
+  assignment, and daily/monthly tracking summaries.
+- `verify_operational_integrity.sql` reports duplicate candidates, missing
+  relationships, entities without assignment history, and schedule coverage
+  gaps. Bind a time range for its duplicate GPS sample scan; review findings
+  rather than treating every row as a violation.
 - `test_crud.sql` contains fictional CRUD and integrity-constraint smoke tests
   in a transaction that is rolled back.
 - `verify_schema_readonly.sql` contains SELECT-only checks of MySQL version,
   schema and table metadata, columns, keys, indexes, CHECK constraints, and
-  character sets/collations, including the required coordinate checks.
+  character sets/collations, plus required-index checks.
+- `verify_tracking_data.sql` counts out-of-range coordinates, negative speeds,
+  and tracking timestamps later than the current MySQL session time. Run it
+  only after confirming both referenced tables exist.
+- `verify_operational_integrity.sql` and `operational_reports.sql` reference
+  the schema tables directly; run them after the schema verifier confirms the
+  required tables.
 - `verify_import_readiness.sql` contains five SELECT-only checks comparing
   source route, stop, driver, route-stop, and schedule values with database
   records.
@@ -36,6 +55,8 @@
 
 The verification SQL files are SELECT-only; they do not import CSV data or
 modify the database. No importer is included in this folder.
+The queries in `tracking_queries.sql` and `operational_reports.sql` are also
+SELECT-only; bind their parameters using the application database driver.
 
 ## Installation, configuration, and tests
 
@@ -63,6 +84,19 @@ modify the database. No importer is included in this folder.
   index only and does not change rows; as with other MySQL DDL, it may take
   metadata locks and auto-commits. Do not run it when the equivalent index is
   already present.
+- For bounded daily/monthly tracking reports, the schema includes
+  `idx_tracking_recorded_time_trip (recorded_at, trip_id)`. This complements
+  `idx_tracking_trip_time (trip_id, recorded_at)`: the latter supports
+  per-trip history/latest lookups, while the time-leading index supports
+  report date-range scans and the bounded duplicate-sample audit. For an
+  existing installation, use the index result
+  in `verify_schema_readonly.sql`; apply
+  [`migration_add_tracking_time_report_index.sql`](./migration_add_tracking_time_report_index.sql)
+  only if no equivalent leading-column index exists and those reports justify
+  the added storage and tracking-write cost. The migration changes index
+  metadata only, may take metadata locks, and auto-commits. To roll it back,
+  run `ALTER TABLE live_tracking DROP INDEX idx_tracking_recorded_time_trip;`
+  only after confirming no dependent workload needs it.
 - The schema constrains stop and live-tracking coordinates to latitude
   `-90..90` and longitude `-180..180`. Stop coordinates remain independently
   nullable; live-tracking coordinates are required. For an existing
@@ -102,6 +136,24 @@ modify the database. No importer is included in this folder.
   ```
 
   Dropping them removes validation; it does not restore or change row data.
+- `live_tracking.speed` is optional, but when supplied it must be nonnegative.
+  For an existing installation, confirm
+  `chk_live_tracking_speed_nonnegative` is `PRESENT_AND_ENFORCED` in
+  `verify_schema_readonly.sql` and check its full CHECK-constraint result set
+  for an equivalent rule under another name. If absent, run the preflight
+  below and require a zero count before reviewing and applying
+  [`migration_add_tracking_speed_check.sql`](./migration_add_tracking_speed_check.sql)
+  once. Correct any negative legacy values through an approved data process;
+  the migration does not update or delete records. Its DDL auto-commits and
+  may take metadata locks. To roll back, run
+  `ALTER TABLE live_tracking DROP CHECK chk_live_tracking_speed_nonnegative;`.
+  This removes the constraint only.
+
+  ```sql
+  SELECT COUNT(*) AS negative_tracking_speed_rows
+  FROM live_tracking
+  WHERE speed < 0;
+  ```
 
 For SQLTools, create/select a connection to the intended **local disposable**
 MySQL server, with database `campusride_db`, host `127.0.0.1`, port `3306`,
@@ -148,10 +200,10 @@ database folder.
 
 ### Test procedure
 
-The test script creates a temporary stored procedure and performs writes,
+The test script creates a test-only stored procedure and performs writes,
 constraint probes, and deletes. Run it **only on a fresh disposable MySQL
 instance** (never the live/shared database). The test account needs ordinary CRUD permissions and
-`CREATE ROUTINE`/`ALTER ROUTINE` for the temporary procedure. After applying
+`CREATE ROUTINE`/`ALTER ROUTINE` for the procedure. After applying
 `schema.sql` to a separately confirmed disposable instance, open
 `database/test_crud.sql` in VS Code and run the whole file using SQLTools'
 **Run Query** command. Do not run it on the existing/shared
@@ -159,14 +211,16 @@ instance** (never the live/shared database). The test account needs ordinary CRU
 approved as a fresh disposable test database.
 
 Expected output includes `PASS` for duplicate primary/unique values,
-`NOT NULL`, coordinate, route-stop and ETA `CHECK` values, schedule/ETA
-uniqueness, invalid/deleted foreign-key parents, updated/deleted-row results,
-and zero demo rows after rollback. A MySQL error, missing PASS result, or
-nonzero fixture count is a failed test; retain the output and resolve it before
-handoff. Closing the connection before commit also rolls back the fixture
-transaction. A failed run may leave the temporary
-test procedure behind; rerunning the script removes that test-only routine
-first. Do not grant the test account access to shared or production systems.
+`NOT NULL`, coordinate and nonnegative-speed checks, route-stop and ETA
+`CHECK` values, schedule/ETA uniqueness, invalid/deleted foreign-key parents,
+notification-feed, route-stop, tracking-history, bus/route/assignment summary,
+daily/monthly activity, schedule-coverage, stale-time, and future-time probes,
+updated/deleted-row results, and zero demo rows after rollback. A MySQL error,
+missing PASS result, or nonzero fixture count is a failed test; retain the
+output and resolve it before handoff. Closing the connection before commit
+also rolls back the fixture transaction. A failed run may leave the test-only
+procedure behind; rerunning the script removes that routine first. Do not
+grant the test account access to shared or production systems.
 
 For SQLTools, connect only to the same disposable instance, open
 `database/test_crud.sql`, and use **Run Query** on the whole script only if the
@@ -175,8 +229,16 @@ and multi-statement scripts. If SQLTools cannot execute the procedure safely,
 mark CRUD execution **PENDING**; do not substitute another database tool.
 To verify a deployed schema read-only, use a separately selected connection,
 open `database/verify_schema_readonly.sql`, and run the whole file; inspect
-all ten result sets. The import-readiness SQL files are also read-only but
-can reveal database mapping data, so run them only with authorization.
+all ten result sets. After confirming `stops` and `live_tracking` are present,
+run `verify_tracking_data.sql` separately. The import-readiness SQL files are
+also read-only but can reveal database mapping data, so run them only with
+authorization.
+After confirming the full schema is present, run
+`verify_operational_integrity.sql` for orphan, duplicate-candidate,
+assignment-history, and schedule-coverage checks. Run `operational_reports.sql`
+with bounded time parameters for operational summaries. Both files are
+read-only; inspect findings in context rather than treating advisory rows as
+automatic data errors.
 
 No persistent seed script is included: the transactional test fixtures are
 fictional, clearly marked, and rolled back. This avoids leaving demo records
@@ -243,7 +305,7 @@ default. `AUTO_INCREMENT` columns are primary keys unless otherwise noted.
 | `route_stops` | `route_id INT NOT NULL`; `stop_id INT NOT NULL`; `stop_order INT NOT NULL`; `estimated_minutes INT NULL` | Composite PK `(route_id, stop_id)`; FKs to `routes(route_id)` and `stops(stop_id)` | UNIQUE `(route_id, stop_order)`; CHECK `stop_order >= 1` |
 | `bus_assignments` | `assignment_id INT AUTO_INCREMENT`; `bus_id INT NOT NULL`; `driver_id INT NOT NULL`; `route_id INT NOT NULL`; `assignment_date DATE NOT NULL`; `status VARCHAR(30) NULL DEFAULT 'Active'` | PK `assignment_id`; FKs to `buses`, `drivers`, `routes` | No declared unique key. InnoDB supplies indexes needed by the foreign keys where absent. |
 | `trips` | `trip_id INT AUTO_INCREMENT`; `assignment_id INT NOT NULL`; `start_time DATETIME NULL`; `end_time DATETIME NULL`; `trip_status VARCHAR(30) NULL DEFAULT 'Scheduled'` | PK `trip_id`; FK to `bus_assignments(assignment_id)` | No declared unique key; FK-supporting index |
-| `live_tracking` | `tracking_id BIGINT AUTO_INCREMENT`; `trip_id INT NOT NULL`; `latitude DECIMAL(10,7) NOT NULL`; `longitude DECIMAL(10,7) NOT NULL`; `speed DECIMAL(6,2) NULL`; `recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `tracking_id`; FK to `trips(trip_id)` | CHECK latitude `-90..90` and longitude `-180..180`; `idx_tracking_trip_time (trip_id, recorded_at)` |
+| `live_tracking` | `tracking_id BIGINT AUTO_INCREMENT`; `trip_id INT NOT NULL`; `latitude DECIMAL(10,7) NOT NULL`; `longitude DECIMAL(10,7) NOT NULL`; `speed DECIMAL(6,2) NULL`; `recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` | PK `tracking_id`; FK to `trips(trip_id)` | CHECK latitude `-90..90`, longitude `-180..180`, and speed nonnegative when present; `idx_tracking_trip_time (trip_id, recorded_at)`; `idx_tracking_recorded_time_trip (recorded_at, trip_id)` |
 | `notifications` | `notification_id INT AUTO_INCREMENT`; `student_id INT NULL`; `admin_id INT NULL`; `title VARCHAR(150) NOT NULL`; `message TEXT NOT NULL`; `notification_type VARCHAR(50) NULL`; `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`; `read_at DATETIME NULL` | PK `notification_id`; optional FKs to `students(student_id)` and `admins(admin_id)` | `idx_notifications_student_feed (student_id, created_at, notification_id)`; FK-supporting indexes |
 
 All FK column and referenced column types in the schema match, including
@@ -351,6 +413,13 @@ Exact vocabularies and tighter numeric bounds are not defined here.
   student-specific notification history query, including its newest-first
   ordering and stable ID tie-breaker. The leading `student_id` also supports
   that foreign key.
+- `live_tracking`: `idx_tracking_trip_time (trip_id, recorded_at)` supports
+  per-trip latest-point lookups and ordered tracking history. InnoDB stores
+  the primary key with each secondary-index record, supporting the
+  `tracking_id` tie-breaker. `idx_tracking_recorded_time_trip
+  (recorded_at, trip_id)` supports the bounded time-range filters used by the
+  daily/monthly reports and duplicate-sample audit; it is not a substitute for
+  the trip-leading index.
 
 The ETA unique key also supports the `batch_id` FK, and the approved
 route/shift/day index supports the single-column `route_id` FK. The
@@ -358,12 +427,17 @@ route/stop-order composite FK needs its own supporting index. Parent references
 are supported by `route_stops` primary key `(route_id, stop_id)` and unique key
 `(route_id, stop_order)`.
 
-`schema.sql` creates the notification feed index on fresh installs. Existing
-installations need the separately reviewed, additive
-`migration_add_notification_feed_index.sql` only if the read-only verifier
-finds no index with those leading columns; `CREATE TABLE IF NOT EXISTS` does
-not add it to an existing table. No other index was added because the
-documented query patterns do not establish a further access-path requirement.
+`schema.sql` creates the notification-feed and tracking indexes on fresh
+installs. Existing installations need the separately reviewed,
+`migration_add_notification_feed_index.sql` and
+`migration_add_tracking_time_report_index.sql` only when the verifier reports
+the corresponding leading columns missing and the workload requires them.
+`CREATE TABLE IF NOT EXISTS` does not add indexes to an existing table. Both
+migrations are one-time DDL, may take metadata locks, and auto-commit. The
+time-leading index increases storage and write cost; review report frequency
+and table size before applying it. No new route, stop, driver, bus, or schedule
+index is justified by the current query patterns. The verifier checks all
+three required index patterns.
 
 ### Route-stop order constraint status
 
@@ -473,7 +547,56 @@ WITH active_trips AS (
 SELECT bus_id, assignment_id, trip_id, latitude, longitude, speed, recorded_at
 FROM ranked_tracking
 WHERE location_rank = 1;
+```
 
+`tracking_queries.sql` provides a per-bus latest-location lookup and a
+no-location/stale-location report for active trips. Both bind assignment and
+trip statuses supplied by the backend contract; the stale query also takes a
+positive threshold in seconds. The per-bus query seeks the latest point for
+each active trip using `idx_tracking_trip_time`, then resolves multiple active
+trips per bus by newest timestamp and `tracking_id`. It returns buses that
+have a GPS point; the companion query also identifies active-trip buses
+without a point or whose newest point exceeds the threshold.
+
+`operational_reports.sql` adds six read-only reports:
+
+- Bus tracking counts, tracked trips, first/last sample times, and average/max
+  reported speed for a supplied start-inclusive/end-exclusive time window.
+- Stop counts and sequence bounds for every route, including routes with no
+  stops.
+- Assignment history, distinct counterparties/routes, and rows whose status
+  is exactly `Active`, grouped once by bus and once by driver. The schema does
+  not constrain the status vocabulary.
+- Daily and monthly tracking point, trip, and bus counts for supplied bounded
+  time windows.
+
+Bind each `?` with the database driver. Use a consistent session time zone for
+timestamp bounds. The two time-window aggregates can use
+`idx_tracking_recorded_time_trip`; use `EXPLAIN` with representative ranges
+before deciding whether its additional write and storage cost is worthwhile.
+Missing/stale GPS detection remains in `tracking_queries.sql`, not duplicated
+here.
+
+`verify_operational_integrity.sql` is a SELECT-only operational audit. It
+reports exact duplicate assignment/sample candidates, orphan counts across
+the schema's foreign-key relationships, buses/drivers with no assignment
+history, and route stops missing either schedule kind. Duplicate GPS samples
+may be legitimate repeated readings, identical daily assignments are only
+candidates, and schedule rows are not required for every route stop by the
+schema; review these results rather than treating them as proven data errors.
+Bind an inclusive start and exclusive end for the GPS duplicate scan; a
+bounded window also allows the time-leading index to limit its input.
+The unassigned report means no assignment row of any status exists; it cannot
+determine current operational assignment from the unconstrained status field.
+Use `verify_tracking_data.sql` for coordinate, speed, and future-timestamp
+findings. The existing `verify_schedules.sql` compares source schedule values;
+the new integrity audit checks schedule-kind coverage, not source-time
+agreement.
+
+No views were added: these reports are read-only query collections over
+existing tables, and no existing equivalent view was found.
+
+```sql
 -- Update a student's stored preference.
 UPDATE student_transit_preferences
 SET preferred_route_id = ?, boarding_stop_id = ?,
@@ -502,9 +625,18 @@ DELETE FROM notifications WHERE notification_id = ?;
 standardize connection/session time zones before persisting timestamps.
 `live_tracking` stores trip-linked coordinates, optional speed, and a timestamp
 with an index on `(trip_id, recorded_at)`. The schema rejects latitude outside
-`-90..90` and longitude outside `-180..180`; stops use the same ranges while
-allowing each coordinate independently to be NULL. Retention, sampling rate,
-and partitioning are not specified by the current contract.
+`-90..90`, longitude outside `-180..180`, and negative speed when provided;
+stops use the same coordinate ranges while allowing each coordinate
+independently to be NULL. Retention, sampling rate, and partitioning are not
+specified by the current contract.
+
+The verifier counts out-of-range stored coordinates, negative speeds, and
+tracking timestamps later than the MySQL session's `CURRENT_TIMESTAMP()`.
+These read-only audits help detect legacy data or writes made while checks
+were absent. A dynamic "not in the future" rule is not encoded as a CHECK:
+it depends on current time, clock skew, and session-time-zone policy.
+Investigate findings rather than automatically rewriting or deleting tracking
+history.
 
 The latest-location query returns one row per trip satisfying the supplied
 status values, not necessarily one row per bus. The schema does not enforce a

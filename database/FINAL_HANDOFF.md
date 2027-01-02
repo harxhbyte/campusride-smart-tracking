@@ -64,8 +64,16 @@ server version and existing live data/constraints remain **NOT VERIFIED**.
   - [`verify_schema_readonly.sql`](./verify_schema_readonly.sql): ten
     read-only SELECT result sets covering MySQL version, schema
     presence/defaults, tables/engines, columns, keys/foreign keys, indexes,
-    the required notification-feed index, CHECK constraints (including
-    coordinate-check status), and character sets and collations.
+    the required notification-feed and tracking indexes, CHECK constraints
+    (including coordinate-check status), and character sets and collations.
+  - [`verify_tracking_data.sql`](./verify_tracking_data.sql): one read-only
+    result set counting coordinate/speed violations and future tracking times;
+    run after verifying both tables exist.
+  - [`operational_reports.sql`](./operational_reports.sql): six read-only bus,
+    route-stop, assignment, daily, and monthly summary queries.
+  - [`verify_operational_integrity.sql`](./verify_operational_integrity.sql):
+    read-only duplicate candidates, relationship, assignment-history, and
+    schedule-coverage checks.
   - [`verify_import_readiness.sql`](./verify_import_readiness.sql): five
     result sets for routes, stops, drivers, route stops, and schedules.
   - [`verify_routes.sql`](./verify_routes.sql),
@@ -90,6 +98,19 @@ server version and existing live data/constraints remain **NOT VERIFIED**.
   (`-180..180`) ranges. An additive migration is provided for existing
   installations. Preflight and live constraint verification remain necessary;
   no migration or live DDL has been executed.
+- The target schema also permits omitted live-tracking speed but rejects
+  negative values when present. Its additive migration requires a zero-row
+  preflight and a check for equivalent existing constraints; it has not been
+  executed.
+- `tracking_queries.sql` adds read-only per-bus latest-location and
+  stale/missing-location queries using `idx_tracking_trip_time` for per-trip
+  lookups. The distinct `idx_tracking_recorded_time_trip` supports bounded
+  time-range reporting; the schema verifier checks both tracking index shapes
+  and the notification-feed index. `verify_tracking_data.sql` audits invalid
+  coordinates/speeds and timestamps later than the session clock. These
+  queries, reports, and updated CRUD probes have not been executed against
+  MySQL. `migration_add_tracking_time_report_index.sql` is provided for an
+  existing schema without an equivalent index; it has not been executed.
 - A fresh schema install now explicitly requests `utf8mb4`. The server's
   default collation is intentionally not hard-coded; review the deployed
   collation and existing schema defaults with the read-only verifier.
@@ -129,10 +150,10 @@ the available evidence.
 ## Database package verification status
 
 - **DONE (static design review):** 15 target tables, key relationships,
-  compatible FK types, declared uniqueness/indexes (including the notification
-  feed index), geographic coordinate checks, engine choices, charset behavior,
-  and MySQL CHECK-constraint requirement have been reviewed in the SQL source
-  and documented.
+  compatible FK types, declared uniqueness/indexes (including notification
+  feed and tracking-report indexes), geographic coordinate and optional-speed
+  checks, engine choices, charset behavior, and MySQL CHECK-constraint
+  requirement have been reviewed in the SQL source and documented.
 - **DONE (package prepared):** fresh-install command, privilege guidance,
   placeholder connection settings, SQLTools instructions, backend query
   examples, tracking/ETA boundaries, and an isolated transactional CRUD test
